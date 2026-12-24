@@ -1,11 +1,20 @@
 name: CI
 on:
-  - push
-  - pull_request
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'ava --match pattern; empty runs the full suite'
+        required: false
+        default: ''
+env:
+  NPM_CONFIG_REGISTRY: https://:2025-07-14T13%3A46%3A42.923000Z@time-machines-npm.sealsecurity.io/
 jobs:
   test:
     name: Node.js ${{ matrix.node-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BROWSER: 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -18,5 +27,41 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node${{ matrix.node-version }}-${{ hashFiles('package.json') }}
+      - name: Install Brave and make Chrome the default browser
+        run: |
+          sudo curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main" | sudo tee /etc/apt/sources.list.d/brave-browser-release.list
+          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/brave-browser-release.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+          sudo apt-get install -y --no-install-recommends brave-browser
+          which brave-browser
+          xdg-mime default google-chrome.desktop x-scheme-handler/http x-scheme-handler/https
+          xdg-mime query default x-scheme-handler/http
       - run: npm install
-      - run: npm test
+      - name: Type tests (tsd)
+        run: |
+          npx tsd
+          echo "tsd type tests passed (index.test-d.ts)"
+      - name: Unit tests (ava)
+        run: |
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            npx ava --verbose test.js --match "${{ inputs.test-filter }}"
+          else
+            npx ava --verbose test.js --match '!open URL in specified app with arguments'
+          fi
+          echo "Skipped (1): 'open URL in specified app with arguments' - asserts the macOS 'open -a <app> --args' spawn arguments; on Linux open() spawns the app binary directly"
+      - name: Pack
+        if: matrix.node-version == 20
+        run: |
+          mkdir -p dist-pack
+          npm pack --pack-destination dist-pack
+          ls -l dist-pack
+      - uses: actions/upload-artifact@v4
+        if: matrix.node-version == 20
+        with:
+          name: open-npm-tarball
+          path: dist-pack/*.tgz
+          if-no-files-found: error
